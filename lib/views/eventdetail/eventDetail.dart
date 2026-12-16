@@ -37,15 +37,14 @@ class _EventDetailsState extends State<EventDetails> {
 
   late FirebaseDatabase db1;
   late DatabaseReference dbref;
-  late StreamSubscription<DatabaseEvent> dbSub;
-
+  StreamSubscription<DatabaseEvent>? dbSub;
 
   var gameId;
   var hostId;
 
   var fireData;
   LocalStorage localStorage = LocalStorage();
-
+  bool _isGameDataRequested = false;
   @override
   void initState() {
     // TODO: implement initState
@@ -62,6 +61,8 @@ class _EventDetailsState extends State<EventDetails> {
     dbref = db1.ref(AppUrl.fireDatabaseName);
 
     dbSub=dbref.onValue.listen((event) {
+      if (!mounted) return;
+
       final data = event.snapshot.value;
       fireData=data;
       debugPrint("🔥 REALTIME DATA: $data");
@@ -79,68 +80,109 @@ class _EventDetailsState extends State<EventDetails> {
 
 
 
-  getData() async{
-    if (!mounted) return; // ⛔ VERY IMPORTANT
 
-    gameId = userModel.gameDetails?.id.toString() ?? "0";
-    var gameActivated = fireData["gameActivated"];
-    var clipscreen = fireData["globalClipScreenChange"];
-    var globalFinalScoreboard = fireData["globalFinalScoreboard"];
+  bool _isHandlingFirebaseUpdate = false;
+  bool _isNavigating = false;
 
-    isActive=false;
-    if(gameActivated == null)  return;
-    String fireGameId = fireData["gameActivated"]["game_id"].toString() ?? "";
-
-    hostId= fireData["gameActivated"]["host_id"].toString();
-
-
-    if( gameId.toString().contains(fireGameId.toString())){
-      context.read<EventBloc>().add( GetGameDataEvent(game_id: gameId,
-        host_id: hostId,));
-      setState(() {
-        isActive = true;
-      });
+  Future<void> getData() async {
+    if (!mounted || _isHandlingFirebaseUpdate || _isNavigating) {
+      return;
     }
-    String gameStatus = await localStorage.getData("game_status");
-      dbSub.cancel();
 
-      if(globalFinalScoreboard != null && globalFinalScoreboard['data'] != null){
-        dbSub.cancel();
-        Navigator.of(context).pushNamedAndRemoveUntil(RoutesName.finalScorecard, (route) => false,
-          arguments: {
-            "game_id": fireData["gameActivated"]["game_id"].toString(),
-          },);
+    _isHandlingFirebaseUpdate = true;
 
-      }
-      else if(gameStatus.contains("joined") || gameStatus.contains("loading")){
-        Navigator.of(context).pushNamedAndRemoveUntil(RoutesName.gameLoading, (route) => false,
-          arguments: {
-            "game_id": gameId,
-            "host_id": hostId,
-          },);
-      }
-      else if(gameStatus.contains("gameStart")){
-        Navigator.of(context).pushNamedAndRemoveUntil(RoutesName.gameScreen, (route) => false,
-          arguments: {
-            "game_id": fireData["gameActivated"]["game_id"].toString(),
-            "host_id": fireData["gameActivated"]["host_id"].toString(),
-          },);
-      }
-      else{
-        // Navigator.of(context).pushNamedAndRemoveUntil(RoutesName.gameScreen, (route) => false,
-        //   arguments: {
-        //     "game_id": fireData["gameActivated"]["game_id"].toString(),
-        //     "host_id": fireData["gameActivated"]["host_id"].toString(),
-        //   },);
+    try {
+      gameId = userModel.gameDetails?.id.toString() ?? "0";
+
+      final data = fireData;
+      if (data is! Map) return;
+
+      final gameActivated = data["gameActivated"];
+      final globalFinalScoreboard = data["globalFinalScoreboard"];
+
+      if (gameActivated == null) {
+        if (mounted) {
+          setState(() => isActive = false);
+        }
+        return;
       }
 
+      final fireGameId = gameActivated["game_id"]?.toString() ?? "";
+      hostId = gameActivated["host_id"]?.toString() ?? "";
 
+      final isCurrentGame = gameId == fireGameId;
 
+      if (mounted) {
+        setState(() {
+          isActive = isCurrentGame;
+        });
+      }
+
+      // Fetch game data only for the current game.
+      if (isCurrentGame && !_isGameDataRequested) {
+        _isGameDataRequested = true;
+
+        context.read<EventBloc>().add(
+          GetGameDataEvent(
+            game_id: gameId,
+            host_id: hostId,
+          ),
+        );
+      }
+
+      final String gameStatus =
+          await localStorage.getData("game_status") ?? "";
+
+      if (!mounted || _isNavigating) return;
+
+      String? destination;
+      Map<String, dynamic> arguments = {};
+
+      if (globalFinalScoreboard != null &&
+          globalFinalScoreboard['data'] != null) {
+        destination = RoutesName.finalScorecard;
+        arguments = {
+          "game_id": fireGameId,
+        };
+      } else if (gameStatus.contains("joined") ||
+          gameStatus.contains("loading")) {
+        destination = RoutesName.gameLoading;
+        arguments = {
+          "game_id": gameId,
+          "host_id": hostId,
+        };
+      } else if (gameStatus.contains("gameStart")) {
+        destination = RoutesName.gameScreen;
+        arguments = {
+          "game_id": fireGameId,
+          "host_id": hostId,
+        };
+      }
+
+      if (destination != null) {
+        _isNavigating = true;
+
+        await dbSub?.cancel();
+
+        if (!mounted) return;
+
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          destination,
+              (route) => false,
+          arguments: arguments,
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint("EventDetails getData error: $error");
+      debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      _isHandlingFirebaseUpdate = false;
+    }
   }
 
   @override
   void dispose() {
-    dbSub.cancel(); // 🔥 stops Firebase stream
+    dbSub?.cancel(); // 🔥 stops Firebase stream
     super.dispose();
   }
 
@@ -287,9 +329,13 @@ class _EventDetailsState extends State<EventDetails> {
               top: false,
               child: BlocConsumer<EventBloc, EventState>(
                 listener: (context, state) {
+                  if (state.gameDataStatus == EventStatus.error) {
+                    _isGameDataRequested = false;
+                    showToast("Unable to load game data. Please try again.");
+                  }
                   if(state.apiStatus == EventStatus.completed){
                     // showToast(state.message);
-                    dbSub.cancel();  // 💥 stops listening instantly
+                    dbSub?.cancel();  // 💥 stops listening instantly
                     
                     Navigator.of(context).pushNamedAndRemoveUntil(RoutesName.gameLoading, (route) => false,
                          arguments: {
@@ -304,16 +350,25 @@ class _EventDetailsState extends State<EventDetails> {
                 },
                 builder: (context, state) {
                   return InkWell(
-                onTap: (){
-                  if(isActive){
-                    context.read<EventBloc>().add(JoinEvent(game_id: gameId.toString() ?? "0",
-                        host_id: hostId.toString(),
-                        user_id: userModel.user?.id.toString() ?? "0"));
-                    // Navigator.of(context).pushNamed(RoutesName.gameLoading);
-                  }else{
-                    showToast("Game is not available right now");
-                  }
-                },
+                    onTap: () {
+                      if (!isActive) {
+                        showToast("Game is not available right now");
+                        return;
+                      }
+
+                      if (state.gameDataStatus != EventStatus.completed) {
+                        showToast("Please wait. Game data is loading.");
+                        return;
+                      }
+
+                      context.read<EventBloc>().add(
+                        JoinEvent(
+                          game_id: gameId.toString(),
+                          host_id: hostId.toString(),
+                          user_id: userModel.user?.id.toString() ?? "0",
+                        ),
+                      );
+                    },
                 child: Container(
                   width: MediaQuery.of(context).size.width,
                   height: 50,

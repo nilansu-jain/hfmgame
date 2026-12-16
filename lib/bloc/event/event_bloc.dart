@@ -1,5 +1,6 @@
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:gaanap_admin_new/models/get_clip_info_model.dart';
 import 'package:gaanap_admin_new/services/storage/local_storage.dart';
 import 'package:gaanap_admin_new/utils/enums.dart';
@@ -51,20 +52,42 @@ class EventBloc extends Bloc<EventEvent, EventState> {
     });
   }
 
-  void _getGameData(GetGameDataEvent event , Emitter<EventState> emit) async{
-    // emit(state.copyWith(apiStatus: EventStatus.loading,message:""));
-    Map data ={
-      "game_id":event.game_id,
-      "host_id":event.host_id
+
+  Future<void> _getGameData(
+      GetGameDataEvent event,
+      Emitter<EventState> emit,
+      ) async {
+    emit(state.copyWith(
+      gameDataStatus: EventStatus.loading,
+      gameDataMessage: '',
+    ));
+
+    final Map<String, dynamic> data = {
+      "game_id": event.game_id,
+      "host_id": event.host_id,
     };
-    await eventRepository.getGameData( data).then((value) async{
-        await LocalStorage.saveModel("get_game_data", value);
-        // emit(state.copyWith(apiStatus: EventStatus.completed));
 
-    }).onError((error,stacktrace){
+    try {
+      final value = await eventRepository.getGameData(data);
 
-      // emit(state.copyWith(apiStatus: EventStatus.error, message: error.toString()));
-    });
+      // Save API response before reporting success.
+      await LocalStorage.saveModel("get_game_data", value);
+
+      emit(state.copyWith(
+        gameDataStatus: EventStatus.completed,
+        gameDataMessage: '',
+      ));
+
+      debugPrint("Game data fetched and saved successfully.");
+    } catch (error, stackTrace) {
+      debugPrint("Get game data error: $error");
+      debugPrintStack(stackTrace: stackTrace);
+
+      emit(state.copyWith(
+        gameDataStatus: EventStatus.error,
+        gameDataMessage: error.toString(),
+      ));
+    }
   }
   void _getClipInfo(GetClipInfoEvent event , Emitter<EventState> emit) async{
     emit(state.copyWith(apiStatus: EventStatus.loading,message:""));

@@ -20,6 +20,7 @@ class _SplashState extends State<Splash> {
   void initState() {
     // TODO: implement initState
     super.initState();
+    debugPrint("SPLASH: initState called");
 
     _services.isLogin(context);
   }
@@ -28,7 +29,7 @@ class _SplashState extends State<Splash> {
     return SafeArea(
       child: Scaffold(
         body: Center(
-          child: SvgPicture.asset(AppImages.splash,fit: BoxFit.fill,)
+          child: SvgPicture.asset(AppImages.splash,fit: BoxFit.fitHeight,)
         ),
 
       ),

@@ -31,12 +31,22 @@ class LocalStorage {
   }
 
   /// Read model
+
   static Future<Map<String, dynamic>?> readModel(String key) async {
     final prefs = await _prefsFuture;
     final jsonString = prefs.getString(key);
-    if (jsonString == null) return null;
 
-    return jsonDecode(jsonString);
+    if (jsonString == null || jsonString.isEmpty) {
+      return null;
+    }
+
+    final decoded = jsonDecode(jsonString);
+
+    if (decoded is! Map) {
+      throw FormatException('Invalid local data for key: $key');
+    }
+
+    return Map<String, dynamic>.from(decoded);
   }
 
   /// Delete model

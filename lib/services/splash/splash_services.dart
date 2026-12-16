@@ -1,41 +1,72 @@
-import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:gaanap_admin_new/models/user/user_model.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:gaanap_admin_new/config/routes/routes_name.dart';
+import 'package:gaanap_admin_new/services/session_controller/session_controller.dart';
 
-import '../../config/routes/routes_name.dart';
-import '../session_controller/session_controller.dart';
+class SplashServices {
+  Future<void> isLogin(BuildContext context) async {
+    debugPrint("SPLASH: Checking saved session...");
 
-class SplashServices{
+    try {
+      await SessionController().getUserPreference();
 
-  void isLogin(BuildContext context){
+      if (!context.mounted) return;
 
-    SessionController().getUserPreference().then((value){
-      debugPrint("is Login ${SessionController().isLogin}");
-      if(SessionController().isLogin ?? false){
-        UserModel userModel= SessionController().userModel;
-        String game_code = userModel.user?.gameCode ?? "";
+      final isLoggedIn = SessionController().isLogin;
+      debugPrint("SPLASH: Session loaded. isLogin = $isLoggedIn");
 
-        if(game_code.toLowerCase() == 'radio'){
+      if (isLoggedIn) {
+        final userModel = SessionController().userModel;
+        final gameCode = userModel.user?.gameCode ?? "";
+
+        debugPrint("SPLASH: Game code = $gameCode");
+
+        if (gameCode.toLowerCase() == 'radio') {
+          debugPrint("SPLASH: Navigating to radio playlist");
+
           Navigator.pushNamedAndRemoveUntil(
             context,
             RoutesName.radioPlaylistScreen,
                 (route) => false,
           );
-        }else{
-          Timer(Duration(seconds: 3), () =>
-              Navigator.pushNamedAndRemoveUntil(context, RoutesName.eventDetailScreen, (route) => false));
+          return;
         }
 
-      }else{
-        Timer(Duration(seconds: 3), () =>
-            Navigator.pushNamedAndRemoveUntil(context, RoutesName.loginScreen, (route) => false));
+        await Future.delayed(const Duration(seconds: 3));
+
+        if (!context.mounted) return;
+
+        debugPrint("SPLASH: Navigating to event details");
+
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          RoutesName.eventDetailScreen,
+              (route) => false,
+        );
+      } else {
+        await Future.delayed(const Duration(seconds: 3));
+
+        if (!context.mounted) return;
+
+        debugPrint("SPLASH: Navigating to login");
+
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          RoutesName.loginScreen,
+              (route) => false,
+        );
       }
-    }).onError((error, stacktrace){
-      Timer(Duration(seconds: 3), () =>
-          Navigator.pushNamedAndRemoveUntil(context, RoutesName.loginScreen, (route) => false));
-    });
+    } catch (error, stackTrace) {
+      debugPrint("SPLASH ERROR: $error");
+      debugPrintStack(stackTrace: stackTrace);
 
+      if (!context.mounted) return;
 
+      Navigator.pushNamedAndRemoveUntil(
+        context,
+        RoutesName.loginScreen,
+            (route) => false,
+      );
+    }
   }
 }

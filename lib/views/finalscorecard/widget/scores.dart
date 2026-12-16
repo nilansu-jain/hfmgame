@@ -26,7 +26,7 @@ class Scores extends StatelessWidget {
             ),
             alignment: Alignment.center,
             padding: EdgeInsets.symmetric(vertical: 4,horizontal: 20),
-            child: Text("${index+1}"),
+            child: Text("${index+4}"),
           ),
           const SizedBox(width: 20,),
           CircleAvatar(

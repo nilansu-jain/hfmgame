@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:auto_size_text/auto_size_text.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/cupertino.dart';
@@ -74,307 +75,309 @@ class _GameScreenState extends State<GameScreen> {
   bool showRanking = false;
 
   final AudioPlayer _player = AudioPlayer();
-  late StreamSubscription<DatabaseEvent> dbSub;
+  StreamSubscription<DatabaseEvent>? dbSub;
+
+  bool _isInitializing = true;
+  bool _initializationStarted = false;
+  String? _initializationError;
+
   LocalStorage localStorage = LocalStorage();
 
   Option? correctAnswerOb = Option();
 
+
+
+  int? _activeClipId;
+  int? _answeredClipId;
+  int? _lastHandledPlayTransitionId;
+  int _clipGeneration = 0;
+
+  bool _isLoadingClip = false;
+  bool _isShowingResultForCurrentClip = false;
+
+  bool _isNavigatingToFinalScoreboard = false;
+  int? _resultShownForClipId;
   @override
   void initState() {
-    // TODO: implement initState
     super.initState();
-
-    // WakelockPlus.enable();
-
-    getGameData();
-    db1 = FirebaseDatabase.instanceFor(
-      app: Firebase.app(),
-      databaseURL: AppUrl.firebaseUrl,
-    );
-    dbref = db1.ref(AppUrl.fireDatabaseName);
-    _eventBloc = EventBloc(eventRepository: getit());
-    fireDataManage();
-
-
-    // playAudio();
-
-
-
+    _initializeGame();
   }
 
-  fireDataManage() async {
-    await localStorage.addData("game_status", "gameStart");
 
-    getGameData();
+  Future<void> _initializeGame() async {
+    if (_initializationStarted) return;
 
-    userModel = await SessionController().userModel;
-    dbSub = dbref.onValue.listen((event) {
-      final data = event.snapshot.value;
-      fireData = data;
-      debugPrint("🔥 REALTIME DATA: $data");
-      if (fireData != null) {
-        var clipscreen = fireData["globalClipScreenChange"];
-        var globalShowCumulativeScore = fireData["globalShowCumulativeScore"];
-        var globalClipScoreboard = fireData["globalClipScoreboard"];
-        var globalFinalScoreboard = fireData["globalFinalScoreboard"];
-        Map<String, dynamic> scoreMap = {};
-        String globalClipScoreboardClipId = '';
+    _initializationStarted = true;
 
-        if (globalClipScoreboard != null) {
-          final dynamic data = fireData["globalClipScoreboard"]?["data"];
-
-          debugPrint("Score 11");
-
-          final rawData = globalClipScoreboard["data"];
-
-          if (rawData is Map) {
-            debugPrint("Score 22");
-            final firstEntry = data.values.first;
-            if (firstEntry is Map) {
-              globalClipScoreboardClipId = firstEntry["clip_id"].toString();
-            }
-
-            scoreMap = Map<String, dynamic>.from(rawData);
-          }
-          else if (rawData is List) {
-            debugPrint("Score 33");
-
-            for (int i = 0; i < rawData.length; i++) {
-              final item = rawData[i];
-              if (item != null && item is Map) {
-                scoreMap[i.toString()] = item;
-              }
-            }
-            debugPrint("Score ${scoreMap}");
-            for (final item in data) {
-              if (item is Map && item["clip_id"] != null) {
-                globalClipScoreboardClipId = item["clip_id"].toString();
-                break;
-              }
-            }
-          }
-        }
-
-
-        if (clipscreen != null) {
-          showRanking = false;
-          showScore = false;
-          // answerPerform = "wrong";
-          if (globalFinalScoreboard != null &&
-              globalFinalScoreboard['data'] != null) {
-            dbSub.cancel();
-            Navigator.of(context).pushNamedAndRemoveUntil(
-              RoutesName.finalScorecard, (route) => false,
-              arguments: {
-                "game_id": fireData["gameActivated"]["game_id"].toString(),
-                "host_id": fireData["gameActivated"]["host_id"].toString(),
-              },);
-          }
-
-          else if (scoreMap.isNotEmpty &&
-              clipscreen["data"]["clip_id"].toString() == globalClipScoreboardClipId.toString()) {
-            calculatePlayersAndRanking(
-                scoreMap, clipscreen['data']['clip_id'].toString());
-            debugPrint("ranking 00");
-
-            if (globalShowCumulativeScore != null) {
-              debugPrint("ranking 11");
-
-
-              if (clipscreen['data']['clip_id'].toString() == globalShowCumulativeScore['data']["current_clip_id"].toString()) {
-                showRanking = true;
-                setState(() {
-
-                });
-              }
-            }
-          }
-
-          else if (fireData["currentClipScore"] != null &&
-              clipscreen["data"]["clip_id"] ==
-                  fireData["currentClipScore"]["data"]["clip_id"]) {
-
-            currentClip = gameDataModel.clips!.firstWhere(
-                  (element) =>
-              element.clipId.toString() ==
-                  clipscreen["data"]["clip_id"].toString(),
-              orElse: () => Clip(), // use your empty model
-            );
-
-
-            getOptionResultForGraph();
-          }
-          else {
-            debugPrint("🔥 REALTIME DATA: $data");
-
-            performAnswer = false;
-            selectedOption = 0;
-            isPaused = false;
-            showResult = false;
-            showScore = false;
-            answerPerform = "wrong";
-            getCurrentClip(clipscreen["data"]["clip_id"]);
-          }
-
-          // context.read<EventBloc>().add(GetClipInfoEvent(clip_id: clipscreen["data"]["clip_id"].toString()));
-        }
-        else {
-          if (fireData['gameActivated'] == null) {
-            _player.stop();
-            dbSub.cancel();
-            logout(context);
-          }
-        }
-      }
-    });
-  }
-
-  void calculatePlayersAndRanking(Map<String, dynamic> scoreMap,
-      String currentClipID) {
-    if (scoreMap.isEmpty) return;
-    String clipid = '';
-
-    /// 1️⃣ Convert entries to list
-    final List<Map<String, dynamic>> players = [];
-
-    for (final entry in scoreMap.values) {
-      if (entry is Map) {
-        players.add(Map<String, dynamic>.from(entry));
-      }
+    if (mounted) {
+      setState(() {
+        _isInitializing = true;
+        _initializationError = null;
+      });
     }
 
-    /// 2️⃣ Total players count
-    totalPlayers = players.length;
+    try {
+      await getGameData();
 
-    /// 3️⃣ Sort players by totalScore (DESC)
-    players.sort((a, b) {
-      final scoreA = (a["totalScore"] ?? 0) as int;
-      final scoreB = (b["totalScore"] ?? 0) as int;
-      return scoreB.compareTo(scoreA); // high → low
-    });
+      if (!mounted) return;
 
-    /// 4️⃣ Find current user's ranking
-    currentRanking = 0;
+      userModel = SessionController().userModel;
 
-    for (int i = 0; i < players.length; i++) {
-      final userId = players[i]["user_id"];
-      currentClipScoreEarn = players[i]['clipScore'];
-      totalUserScore = players[i]['totalScore'];
-      name = players[i]["full_name"];
+      if (!mounted) return;
 
-      clipid = players[i]['clip_id'].toString();
-      if (userId.toString() == userModel.user?.id.toString()) {
-        currentRanking = i + 1; // rank starts from 1
+      db1 = FirebaseDatabase.instanceFor(
+        app: Firebase.app(),
+        databaseURL: AppUrl.firebaseUrl,
+      );
 
-        break;
-      }
-    }
+      dbref = db1.ref(AppUrl.fireDatabaseName);
 
-    debugPrint("Total Players = $totalPlayers");
-    debugPrint("Current Ranking = $currentRanking");
-    debugPrint("Show Score :: ${clipid ==
-        currentClipID} :: ${currentClipID} :: ${clipid}  :: ${showScore}");
-    if (clipid == currentClipID) {
-      // Iterable<Option>? option = currentClip.options?.where((option) {
-      //   return option.clipCorrectOption.toString().contains("C");
-      // });
-      // correctAnswerOb = option?.first;
-      // debugPrint("correctAnswerOb >> ${correctAnswerOb?.toJson()}");
+      _eventBloc = EventBloc(eventRepository: getit());
+
+      if (!mounted) return;
+
+      await dbSub?.cancel();
+      dbSub = null;
+
+      _startFirebaseListener();
+
+    } catch (error, stackTrace) {
+      debugPrint("Game initialization failed: $error");
+      debugPrintStack(stackTrace: stackTrace);
+
       if (mounted) {
         setState(() {
-          showScore = true;
-
+          _initializationError = "Unable to initialize the game.";
         });
       }
-      debugPrint("Show Score :: ${clipid ==
-          currentClipID} :: ${currentClipID} :: ${clipid}  :: ${showScore}");
-    }
+    } finally {
+      _initializationStarted = false;
 
-  }
-
-
-  getCurrentClip(int clipid) {
-    currentClip = gameDataModel.clips!.firstWhere(
-          (element) => element.clipId.toString() == clipid.toString(),
-      orElse: () => Clip(), // use your empty model
-    );
-
-    String level = currentClip.clipLevel ?? ""; // example: "Ga"
-    Score score = gameDataModel.score!;
-
-
-    switch (level) {
-      case "Sa":
-        currentClipScore = score.sa ?? 0;
-        break;
-      case "Re":
-        currentClipScore = score.re ?? 0;
-        break;
-      case "Ga":
-        currentClipScore = score.ga ?? 0;
-        break;
-      case "Ma":
-        currentClipScore = score.ma ?? 0;
-        break;
-      case "Pa":
-        currentClipScore = score.pa ?? 0;
-        break;
-    }
-    totalScore += currentClipScore;
-    current = currentClip.timerLength?.toDouble() ?? 0;
-    // startTimer();
-    setState(() {
-
-    });
-    startTimer();
-    playAudio("${AppUrl.clipBAseUrl}/${currentClip.clipFileName}");
-  }
-
-  getGameData() async {
-    var map = await LocalStorage.readModel("get_game_data");
-    if (map != null) {
-      gameDataModel = GetGameDataModel.fromJson(map);
-    }
-  }
-
-  Future<void> playAudio(String url) async {
-    debugPrint("Game Data Model :: ${gameDataModel.toJson()}");
-    if (gameDataModel.gameSound?.toLowerCase().contains("off") ?? false) return;
-    try {
-      final mediaItem = MediaItem(
-        id: currentClip.clipId?.toString() ?? '',
-        title: currentClip.songName ?? 'Clip Audio',
-        artist: currentClip.ClipSinger ?? '',
-        album: currentClip.ClipMovieName ?? '',
-        duration: Duration(seconds: currentClip.timerLength ?? 20),
-        artUri: null,
-      );
-
-      final source = AudioSource.uri(
-        Uri.parse(url),
-        tag: mediaItem,
-      );
-
-      await _player.setAudioSource(source);
-      await _player.play();
-    } catch (e) {
-      debugPrint("playAudio error: $e");
-    }
-    // try {
-    //   await _player.setUrl(url);
-    //   _player.play();
-    // } catch (e) {
-    //   debugPrint("Error while playing song ${e.toString()}");
-    // }
-  }
-
-  void startTimer() {
-    timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!isPaused && current > 0) {
+      if (mounted) {
         setState(() {
-          current--;
+          _isInitializing = false;
+        });
+      }
+    }
+  }
 
-          // Color changing logic
+  void _startFirebaseListener() {
+    dbSub = dbref.onValue.listen(
+          (event) async {
+        if (!mounted) return;
+
+        final rawData = event.snapshot.value;
+
+        if (rawData is! Map) {
+          return;
+        }
+
+        fireData = Map<dynamic, dynamic>.from(rawData);
+
+        debugPrint("🔥 REALTIME DATA: $fireData");
+
+        final clipScreenRaw = fireData["globalClipScreenChange"];
+        final globalShowCumulativeScore =
+        fireData["globalShowCumulativeScore"];
+        final globalClipScoreboard =
+        fireData["globalClipScoreboard"];
+        final globalFinalScoreboard =
+        fireData["globalFinalScoreboard"];
+        final currentClipScore =
+        fireData["currentClipScore"];
+
+        /*
+       * 1. Game has ended / final scoreboard is ready.
+       */
+
+        if (globalFinalScoreboard is Map &&
+            globalFinalScoreboard["data"] != null) {
+          // await _player.pause();
+
+          await _showFinalScoreboard();
+          return;
+        }
+
+        /*
+       * 2. No active clip screen.
+       */
+        if (clipScreenRaw is! Map || clipScreenRaw["data"] is! Map) {
+          // await _player.pause();
+
+          if (fireData["gameActivated"] == null) {
+            await _handleGameEnded();
+          }
+          return;
+        }
+
+        final clipScreen = Map<dynamic, dynamic>.from(
+          clipScreenRaw["data"] as Map,
+        );
+
+        final clipId = int.tryParse(
+          clipScreen["clip_id"]?.toString() ?? "",
+        );
+
+        if (clipId == null) {
+          // await _player.pause();
+
+          debugPrint(
+            "Invalid Firebase clip_id: ${clipScreen["clip_id"]}",
+          );
+          return;
+        }
+
+        debugPrint(
+          "Firebase state => "
+              "clipId=$clipId, "
+              "activeClip=$_activeClipId, "
+              "resultShown=$_resultShownForClipId",
+        );
+
+        /*
+       * 3. Scoreboard branch.
+       *
+       * Keeps your current logic:
+       * globalClipScoreboard.data has player data containing clip_id.
+       */
+        final scoreMap = _parseScoreboard(globalClipScoreboard);
+        final scoreboardClipId = _getScoreboardClipId(scoreMap);
+
+        if (scoreMap.isNotEmpty &&
+            scoreboardClipId != null &&
+            scoreboardClipId == clipId) {
+          // await _player.pause();
+
+          debugPrint("Handling scoreboard for clip=$clipId");
+
+          calculatePlayersAndRanking(
+            scoreMap,
+            clipId.toString(),
+          );
+
+          final cumulativeClipId = _getCumulativeScoreClipId(
+            globalShowCumulativeScore,
+          );
+
+          if (mounted) {
+            setState(() {
+              showRanking = cumulativeClipId == clipId;
+            });
+          }
+
+          return;
+        }
+
+        /*
+       * 4. Current clip result / option graph branch.
+       *
+       * Keeps your existing condition but protects against showing
+       * the same result many times during repeated Firebase events.
+       */
+        final currentScoreClipId = _getCurrentClipScoreId(
+          currentClipScore,
+        );
+
+        if (currentScoreClipId != null &&
+            currentScoreClipId == clipId) {
+          // await _player.pause();
+
+          debugPrint("Handling currentClipScore result for clip=$clipId");
+
+          await _showResultForClip(clipId);
+          return;
+        }
+
+        /*
+       * 5. Normal play branch.
+       *
+       * This only starts/restarts a clip when required.
+       * It does NOT restart the same clip every time Firebase updates.
+       */
+        await _startClipOnlyIfNeeded(clipId);
+      },
+      onError: (error, stackTrace) {
+        debugPrint("Firebase listener error: $error");
+      },
+    );
+  }
+  Future<void> _showFinalScoreboard() async {
+    if (_isNavigatingToFinalScoreboard) {
+      return;
+    }
+
+    _isNavigatingToFinalScoreboard = true;
+
+    _clipGeneration++;
+    timer?.cancel();
+
+    try {
+      await _player.stop();
+    } catch (_) {}
+
+    await dbSub?.cancel();
+    dbSub = null;
+
+
+
+    if (!mounted) return;
+
+    final gameActivated = fireData["gameActivated"];
+
+    Navigator.of(context).pushNamedAndRemoveUntil(
+      RoutesName.finalScorecard,
+          (route) => false,
+      arguments: {
+        "game_id": gameActivated?["game_id"]?.toString() ?? widget.gameid,
+        "host_id": gameActivated?["host_id"]?.toString() ?? widget.hostid,
+      },
+    );
+  }
+
+  Future<void> _handleGameEnded() async {
+    _clipGeneration++;
+    timer?.cancel();
+
+    try {
+      await _player.stop();
+    } catch (_) {}
+
+    await dbSub?.cancel();
+    dbSub= null;
+
+    if (!mounted) return;
+
+    logout(context);
+  }
+
+  void _startTimerForClip({
+    required int clipId,
+    required int generation,
+  }) {
+    timer?.cancel();
+
+    timer = Timer.periodic(
+      const Duration(seconds: 1),
+          (activeTimer) {
+        /*
+       * Prevent an old AutoRun clip timer from modifying current values
+       * after a new clip has started.
+       */
+        if (!mounted ||
+            generation != _clipGeneration ||
+            _activeClipId != clipId) {
+          activeTimer.cancel();
+          return;
+        }
+
+        if (isPaused || current <= 0) {
+          activeTimer.cancel();
+          return;
+        }
+
+        setState(() {
+          current = (current - 1).clamp(0, double.infinity);
+
           if (current <= 7) {
             sliderColor = AppColors.timerLast;
           } else if (current <= 14) {
@@ -383,89 +386,1021 @@ class _GameScreenState extends State<GameScreen> {
             sliderColor = AppColors.timerInitial;
           }
         });
-      } else {
-        t.cancel();
+      },
+    );
+  }
+  Future<void> _playAudioForClip({
+    required Clip clip,
+    required int generation,
+  }) async
+  {
+    if (gameDataModel.gameSound?.trim().toLowerCase() == "off") {
+      return;
+    }
+
+    final fileName = clip.clipFileName?.trim();
+
+    if (fileName == null || fileName.isEmpty) {
+      debugPrint("No audio filename for clip=${clip.clipId}");
+      return;
+    }
+
+    final url = "${AppUrl.clipBAseUrl}/$fileName";
+
+    try {
+      final mediaItem = MediaItem(
+        id: "game_clip_${clip.clipId}",
+        title: clip.songName?.isNotEmpty == true
+            ? clip.songName!
+            : "HFM Game Clip",
+        artist: clip.ClipSinger ?? "",
+        album: clip.ClipMovieName ?? "",
+        duration: Duration(seconds: clip.timerLength ?? 0),
+      );
+
+      final source = AudioSource.uri(
+        Uri.parse(url),
+        tag: mediaItem,
+      );
+
+      await _player.setAudioSource(source);
+
+      /*
+     * If AutoRun moved to another clip while this URL was loading,
+     * do not start this old clip audio.
+     */
+      if (!mounted ||
+          generation != _clipGeneration ||
+          _activeClipId != clip.clipId) {
+        return;
       }
-    });
+
+      await _player.play();
+
+      debugPrint("Playing audio for clip=${clip.clipId}");
+    } catch (error, stackTrace) {
+      debugPrint("Error playing clip=${clip.clipId}: $error");
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
+  int? _getCumulativeScoreClipId(
+      dynamic globalShowCumulativeScore,
+      )
+  {
+    if (globalShowCumulativeScore is! Map) {
+      return null;
+    }
+
+    final scoreData = globalShowCumulativeScore["data"];
+
+    if (scoreData is! Map) {
+      return null;
+    }
+
+    return int.tryParse(
+      scoreData["current_clip_id"]?.toString() ?? "",
+    );
+  }
+  Future<void> _startClipOnlyIfNeeded(int clipId) async {
+    final isSameActiveClip = _activeClipId == clipId;
+
+    /*
+   * A same-clip event may be an intentional demo replay only if the
+   * current mobile screen has already reached result/graph state.
+   */
+    final shouldTreatAsReplay = isSameActiveClip &&
+        !_isLoadingClip &&
+        (_resultShownForClipId == clipId || showResult || showScore);
+
+    if (isSameActiveClip &&
+        !_isLoadingClip &&
+        !shouldTreatAsReplay) {
+      debugPrint(
+        "Ignoring duplicate Firebase update for playing clip=$clipId",
+      );
+      return;
+    }
+
+    if (shouldTreatAsReplay) {
+      debugPrint(
+        "Treating same clip as replay because result screen is currently open. "
+            "clip=$clipId",
+      );
+    } else {
+      debugPrint(
+        "Starting a new clip. clip=$clipId, active=$_activeClipId",
+      );
+    }
+
+    await _startClipSafely(clipId);
+  }  Future<void> _startClipSafely(int clipId) async {
+    _isLoadingClip = true;
+
+    // Invalidates all previous timer/audio calls.
+    final generation = ++_clipGeneration;
+
+    timer?.cancel();
+
+    try {
+      await _player.stop();
+    } catch (error) {
+      debugPrint("Could not stop old clip audio: $error");
+    }
+
+    if (!mounted || generation != _clipGeneration) {
+      return;
+    }
+
+    final clips = gameDataModel.clips;
+
+    if (clips == null || clips.isEmpty) {
+      debugPrint("Game clips are not loaded yet");
+      _isLoadingClip = false;
+      return;
+    }
+
+    final clip = clips.firstWhere(
+          (item) => item.clipId == clipId,
+      orElse: () => Clip(),
+    );
+
+    if (clip.clipId == null) {
+      debugPrint("Clip not found in local game data. clipId=$clipId");
+      _isLoadingClip = false;
+      return;
+    }
+
+    final score = _getScoreForClipLevel(clip.clipLevel);
+
+    if (!mounted || generation != _clipGeneration) {
+      return;
+    }
+
+    setState(() {
+      currentClip = clip;
+      currentClipScore = score;
+
+      _activeClipId = clipId;
+      _resultShownForClipId = null;
+
+      performAnswer = false;
+      selectedOption = 0;
+      isPaused = false;
+
+      showResult = false;
+      showScore = false;
+      showRanking = false;
+
+      answerPerform = "wrong";
+      playerValues = [];
+
+      current = (clip.timerLength ?? 0).toDouble();
+      sliderColor = AppColors.timerInitial;
+
+      currentClipScoreEarn = 0;
+      totalUserScore = 0;
+      currentRanking = 0;
+      totalPlayers = 0;
+      _answeredClipId = null;
+    });
+
+    _isLoadingClip = false;
+
+    _startTimerForClip(
+      clipId: clipId,
+      generation: generation,
+    );
+
+    await _playAudioForClip(
+      clip: clip,
+      generation: generation,
+    );
+  }
+  int _getScoreForClipLevel(String? level) {
+    final score = gameDataModel.score;
+
+    if (score == null) return 0;
+
+    switch (level?.trim().toLowerCase()) {
+      case "sa":
+        return score.sa ?? 0;
+      case "re":
+        return score.re ?? 0;
+      case "ga":
+        return score.ga ?? 0;
+      case "ma":
+        return score.ma ?? 0;
+      case "pa":
+        return score.pa ?? 0;
+      default:
+        return 0;
+    }
+  }
+  int? _getCurrentClipScoreId(dynamic currentClipScore) {
+    if (currentClipScore is! Map) {
+      return null;
+    }
+
+    final scoreData = currentClipScore["data"];
+
+    if (scoreData is! Map) {
+      return null;
+    }
+
+    return int.tryParse(
+      scoreData["clip_id"]?.toString() ?? "",
+    );
+  }
+  // fireDataManage() async {
+  //   await localStorage.addData("game_status", "gameStart");
+  //
+  //   getGameData();
+  //
+  //   userModel = await SessionController().userModel;
+  //   dbSub = dbref.onValue.listen((event) {
+  //     final data = event.snapshot.value;
+  //     fireData = data;
+  //     debugPrint("🔥 REALTIME DATA: $data");
+  //     if (fireData != null) {
+  //       var clipscreen = fireData["globalClipScreenChange"];
+  //       var globalShowCumulativeScore = fireData["globalShowCumulativeScore"];
+  //       var globalClipScoreboard = fireData["globalClipScoreboard"];
+  //       var globalFinalScoreboard = fireData["globalFinalScoreboard"];
+  //       Map<String, dynamic> scoreMap = {};
+  //       String globalClipScoreboardClipId = '';
+  //
+  //       if (globalClipScoreboard != null) {
+  //         final dynamic data = fireData["globalClipScoreboard"]?["data"];
+  //
+  //         debugPrint("Score 11");
+  //
+  //         final rawData = globalClipScoreboard["data"];
+  //
+  //         if (rawData is Map) {
+  //           debugPrint("Score 22");
+  //           final firstEntry = data.values.first;
+  //           if (firstEntry is Map) {
+  //             globalClipScoreboardClipId = firstEntry["clip_id"].toString();
+  //           }
+  //
+  //           scoreMap = Map<String, dynamic>.from(rawData);
+  //         }
+  //         else if (rawData is List) {
+  //           debugPrint("Score 33");
+  //
+  //           for (int i = 0; i < rawData.length; i++) {
+  //             final item = rawData[i];
+  //             if (item != null && item is Map) {
+  //               scoreMap[i.toString()] = item;
+  //             }
+  //           }
+  //           debugPrint("Score ${scoreMap}");
+  //           for (final item in data) {
+  //             if (item is Map && item["clip_id"] != null) {
+  //               globalClipScoreboardClipId = item["clip_id"].toString();
+  //               break;
+  //             }
+  //           }
+  //         }
+  //       }
+  //
+  //
+  //       if (clipscreen != null) {
+  //         showRanking = false;
+  //         showScore = false;
+  //         // answerPerform = "wrong";
+  //         if (globalFinalScoreboard != null &&
+  //             globalFinalScoreboard['data'] != null) {
+  //           dbSub.cancel();
+  //           Navigator.of(context).pushNamedAndRemoveUntil(
+  //             RoutesName.finalScorecard, (route) => false,
+  //             arguments: {
+  //               "game_id": fireData["gameActivated"]["game_id"].toString(),
+  //               "host_id": fireData["gameActivated"]["host_id"].toString(),
+  //             },);
+  //         }
+  //
+  //         else if (scoreMap.isNotEmpty &&
+  //             clipscreen["data"]["clip_id"].toString() == globalClipScoreboardClipId.toString()) {
+  //           calculatePlayersAndRanking(
+  //               scoreMap, clipscreen['data']['clip_id'].toString());
+  //           debugPrint("ranking 00");
+  //
+  //           if (globalShowCumulativeScore != null) {
+  //             debugPrint("ranking 11");
+  //
+  //
+  //             if (clipscreen['data']['clip_id'].toString() == globalShowCumulativeScore['data']["current_clip_id"].toString()) {
+  //               showRanking = true;
+  //               setState(() {
+  //
+  //               });
+  //             }
+  //           }
+  //         }
+  //
+  //         else if (fireData["currentClipScore"] != null &&
+  //             clipscreen["data"]["clip_id"] ==
+  //                 fireData["currentClipScore"]["data"]["clip_id"]) {
+  //
+  //           currentClip = gameDataModel.clips!.firstWhere(
+  //                 (element) =>
+  //             element.clipId.toString() ==
+  //                 clipscreen["data"]["clip_id"].toString(),
+  //             orElse: () => Clip(), // use your empty model
+  //           );
+  //
+  //
+  //           getOptionResultForGraph();
+  //         }
+  //         else {
+  //           debugPrint("🔥 REALTIME DATA: $data");
+  //
+  //           performAnswer = false;
+  //           selectedOption = 0;
+  //           isPaused = false;
+  //           showResult = false;
+  //           showScore = false;
+  //           answerPerform = "wrong";
+  //           getCurrentClip(clipscreen["data"]["clip_id"]);
+  //         }
+  //
+  //         // context.read<EventBloc>().add(GetClipInfoEvent(clip_id: clipscreen["data"]["clip_id"].toString()));
+  //       }
+  //       else {
+  //         if (fireData['gameActivated'] == null) {
+  //           _player.stop();
+  //           dbSub.cancel();
+  //           logout(context);
+  //         }
+  //       }
+  //     }
+  //   });
+  // }
+  Map<String, dynamic> _parseScoreboard(dynamic globalClipScoreboard) {
+    if (globalClipScoreboard is! Map) {
+      return {};
+    }
+
+    final rawScoreData = globalClipScoreboard["data"];
+
+    if (rawScoreData is Map) {
+      return Map<String, dynamic>.from(rawScoreData);
+    }
+
+    if (rawScoreData is List) {
+      final result = <String, dynamic>{};
+
+      for (var index = 0; index < rawScoreData.length; index++) {
+        final item = rawScoreData[index];
+
+        if (item is Map) {
+          result[index.toString()] = Map<String, dynamic>.from(item);
+        }
+      }
+
+      return result;
+    }
+
+    return {};
+  }
+  int? _getScoreboardClipId(Map<String, dynamic> scoreMap) {
+    for (final value in scoreMap.values) {
+      if (value is Map && value["clip_id"] != null) {
+        return int.tryParse(value["clip_id"].toString());
+      }
+    }
+
+    return null;
+  }
+  Future<void> _handlePlayTransition({
+    required int clipId,
+    int? transitionId,
+  }) async {
+    /*
+   * Ignore duplicate snapshot for the same AutoRun transition.
+   * If website does not send transition_id/version/updated_at,
+   * duplicate protection still uses current state below.
+   */
+    if (transitionId != null &&
+        transitionId == _lastHandledPlayTransitionId) {
+      debugPrint("Ignoring duplicate play transition: $transitionId");
+      return;
+    }
+
+    /*
+   * If same clip is already playing and we are not showing a result,
+   * ignore normal repeated Firebase snapshots.
+   *
+   * If website intends an actual replay of same clip, it must send a new
+   * transition_id/version/updated_at. Then the code above permits it.
+   */
+    if (transitionId == null &&
+        _activeClipId == clipId &&
+        !_isShowingResultForCurrentClip &&
+        !_isLoadingClip) {
+      debugPrint("Ignoring duplicate clipPlay snapshot for clip=$clipId");
+      return;
+    }
+
+    _lastHandledPlayTransitionId = transitionId;
+    await _startClip(clipId);
+  }
+
+  Future<void> _startClip(int clipId) async {
+    if (_isLoadingClip) {
+      debugPrint("Clip load already in progress. New clip=$clipId");
+    }
+
+    _isLoadingClip = true;
+
+    // Every new clip invalidates old timers and old async audio loads.
+    final generation = ++_clipGeneration;
+
+    timer?.cancel();
+
+    try {
+      await _player.stop();
+    } catch (e) {
+      debugPrint("Could not stop previous audio: $e");
+    }
+
+    if (!mounted || generation != _clipGeneration) return;
+
+    final clips = gameDataModel.clips;
+    if (clips == null || clips.isEmpty) {
+      debugPrint("Cannot start clip: game clips are empty");
+      _isLoadingClip = false;
+      return;
+    }
+
+    final clip = clips.firstWhere(
+          (item) => item.clipId == clipId,
+      orElse: () => Clip(),
+    );
+
+    if (clip.clipId == null) {
+      debugPrint("Clip not found in gameDataModel. clipId=$clipId");
+      _isLoadingClip = false;
+      return;
+    }
+
+    final clipScore = _scoreForLevel(clip.clipLevel);
+
+    setState(() {
+      currentClip = clip;
+      currentClipScore = clipScore;
+
+      _activeClipId = clipId;
+      _answeredClipId = null;
+      _isShowingResultForCurrentClip = false;
+
+      selectedOption = 0;
+      performAnswer = false;
+      showResult = false;
+      showScore = false;
+      showRanking = false;
+
+      answerPerform = "wrong";
+      playerValues = [];
+
+      currentClipScoreEarn = 0;
+      totalUserScore = 0;
+      currentRanking = 0;
+      totalPlayers = 0;
+
+      isPaused = false;
+      current = (clip.timerLength ?? 0).toDouble();
+
+      sliderColor = AppColors.timerInitial;
+    });
+
+    _isLoadingClip = false;
+
+    _startTimer(
+      clipId: clipId,
+      generation: generation,
+    );
+
+    await _playClipAudio(
+      clip: clip,
+      generation: generation,
+    );
+  }
+
+  int _scoreForLevel(String? level) {
+    final score = gameDataModel.score;
+
+    if (score == null) return 0;
+
+    switch (level?.trim().toLowerCase()) {
+      case "sa":
+        return score.sa ?? 0;
+      case "re":
+        return score.re ?? 0;
+      case "ga":
+        return score.ga ?? 0;
+      case "ma":
+        return score.ma ?? 0;
+      case "pa":
+        return score.pa ?? 0;
+      default:
+        return 0;
+    }
+  }
+
+  void calculatePlayersAndRanking(
+      Map<String, dynamic> scoreMap,
+      String currentClipID,
+      )
+  {
+    final players = <Map<String, dynamic>>[];
+
+    for (final rawPlayer in scoreMap.values) {
+      if (rawPlayer is Map) {
+        players.add(Map<String, dynamic>.from(rawPlayer));
+      }
+    }
+
+    if (players.isEmpty) return;
+
+    players.sort((a, b) {
+      final scoreA = int.tryParse(a["totalScore"]?.toString() ?? "0") ?? 0;
+      final scoreB = int.tryParse(b["totalScore"]?.toString() ?? "0") ?? 0;
+      return scoreB.compareTo(scoreA);
+    });
+
+    final currentUserId = userModel.user?.id?.toString();
+
+    final currentUserIndex = players.indexWhere(
+          (player) => player["user_id"]?.toString() == currentUserId,
+    );
+
+    if (currentUserIndex == -1) {
+      debugPrint("Current user not found in scoreboard");
+      return;
+    }
+
+    final currentUser = players[currentUserIndex];
+    final resultClipId = currentUser["clip_id"]?.toString();
+
+    if (!mounted) return;
+
+    setState(() {
+      totalPlayers = players.length;
+      currentRanking = currentUserIndex + 1;
+
+      currentClipScoreEarn =
+          int.tryParse(currentUser["clipScore"]?.toString() ?? "0") ?? 0;
+
+      totalUserScore =
+          int.tryParse(currentUser["totalScore"]?.toString() ?? "0") ?? 0;
+
+      name = currentUser["full_name"]?.toString() ?? "";
+
+      // Exact equality, not contains.
+      showScore = resultClipId == currentClipID &&
+          _activeClipId?.toString() == currentClipID;;
+    });
+
+    debugPrint(
+      "Scoreboard => clip=$resultClipId, current=$currentClipID, "
+          "rank=$currentRanking/$totalPlayers, "
+          "clipScore=$currentClipScoreEarn, total=$totalUserScore",
+    );
+  }
+
+
+  // getCurrentClip(int clipid) {
+  //   currentClip = gameDataModel.clips!.firstWhere(
+  //         (element) => element.clipId.toString() == clipid.toString(),
+  //     orElse: () => Clip(), // use your empty model
+  //   );
+  //
+  //   String level = currentClip.clipLevel ?? ""; // example: "Ga"
+  //   Score score = gameDataModel.score!;
+  //
+  //
+  //   switch (level) {
+  //     case "Sa":
+  //       currentClipScore = score.sa ?? 0;
+  //       break;
+  //     case "Re":
+  //       currentClipScore = score.re ?? 0;
+  //       break;
+  //     case "Ga":
+  //       currentClipScore = score.ga ?? 0;
+  //       break;
+  //     case "Ma":
+  //       currentClipScore = score.ma ?? 0;
+  //       break;
+  //     case "Pa":
+  //       currentClipScore = score.pa ?? 0;
+  //       break;
+  //   }
+  //   totalScore += currentClipScore;
+  //   current = currentClip.timerLength?.toDouble() ?? 0;
+  //   // startTimer();
+  //   setState(() {
+  //
+  //   });
+  //   startTimer();
+  //   playAudio("${AppUrl.clipBAseUrl}/${currentClip.clipFileName}");
+  // }
+
+  Future<void> getGameData() async {
+    final map = await LocalStorage.readModel("get_game_data");
+
+    if (map == null) {
+      throw StateError(
+        "Saved game data not found in local storage.",
+      );
+    }
+
+    gameDataModel = GetGameDataModel.fromJson(map);
+
+    debugPrint(
+      "Game data loaded. Clips: ${gameDataModel.clips?.length ?? 0}",
+    );
+  }
+
+  Future<void> _playClipAudio({
+    required Clip clip,
+    required int generation,
+  }) async {
+    if (gameDataModel.gameSound?.trim().toLowerCase() == "off") {
+      return;
+    }
+
+    final fileName = clip.clipFileName?.trim();
+
+    if (fileName == null || fileName.isEmpty) {
+      debugPrint("Clip has no audio file. clipId=${clip.clipId}");
+      return;
+    }
+
+    final url = "${AppUrl.clipBAseUrl}/$fileName";
+
+    try {
+      final mediaItem = MediaItem(
+        id: "clip_${clip.clipId}",
+        title: clip.songName?.isNotEmpty == true
+            ? clip.songName!
+            : "HFM Game Clip",
+        artist: clip.ClipSinger ?? "",
+        album: clip.ClipMovieName ?? "",
+        duration: Duration(seconds: clip.timerLength ?? 0),
+      );
+
+      final source = AudioSource.uri(
+        Uri.parse(url),
+        tag: mediaItem,
+      );
+
+      await _player.setAudioSource(source);
+
+      // A newer AutoRun transition started while audio was loading.
+      if (!mounted ||
+          generation != _clipGeneration ||
+          _activeClipId != clip.clipId) {
+        return;
+      }
+
+      await _player.play();
+
+      debugPrint(
+        "Started clip audio: clip=${clip.clipId}, generation=$generation, url=$url",
+      );
+    } catch (error, stackTrace) {
+      debugPrint("Error while playing clip ${clip.clipId}: $error");
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+  // Future<void> playAudio(String url) async {
+  //   debugPrint("Game Data Model :: ${gameDataModel.toJson()}");
+  //   if (gameDataModel.gameSound?.toLowerCase().contains("off") ?? false) return;
+  //   try {
+  //     final mediaItem = MediaItem(
+  //       id: currentClip.clipId?.toString() ?? '',
+  //       title: currentClip.songName ?? 'Clip Audio',
+  //       artist: currentClip.ClipSinger ?? '',
+  //       album: currentClip.ClipMovieName ?? '',
+  //       duration: Duration(seconds: currentClip.timerLength ?? 20),
+  //       artUri: null,
+  //     );
+  //
+  //     final source = AudioSource.uri(
+  //       Uri.parse(url),
+  //       tag: mediaItem,
+  //     );
+  //
+  //     await _player.setAudioSource(source);
+  //     await _player.play();
+  //   } catch (e) {
+  //     debugPrint("playAudio error: $e");
+  //   }
+  //   // try {
+  //   //   await _player.setUrl(url);
+  //   //   _player.play();
+  //   // } catch (e) {
+  //   //   debugPrint("Error while playing song ${e.toString()}");
+  //   // }
+  // }
+
+  // void startTimer() {
+  //   timer = Timer.periodic(const Duration(seconds: 1), (t) {
+  //     if (!isPaused && current > 0) {
+  //       setState(() {
+  //         current--;
+  //
+  //         // Color changing logic
+  //         if (current <= 7) {
+  //           sliderColor = AppColors.timerLast;
+  //         } else if (current <= 14) {
+  //           sliderColor = AppColors.timerMid;
+  //         } else {
+  //           sliderColor = AppColors.timerInitial;
+  //         }
+  //       });
+  //     } else {
+  //       t.cancel();
+  //     }
+  //   });
+  // }
+  void _startTimer({
+    required int clipId,
+    required int generation,
+  }) {
+    timer?.cancel();
+
+    timer = Timer.periodic(
+      const Duration(seconds: 1),
+          (activeTimer) {
+        if (!mounted ||
+            generation != _clipGeneration ||
+            _activeClipId != clipId) {
+          activeTimer.cancel();
+          return;
+        }
+
+        if (isPaused || current <= 0) {
+          activeTimer.cancel();
+          return;
+        }
+
+        setState(() {
+          current = (current - 1).clamp(0, double.infinity);
+
+          if (current <= 7) {
+            sliderColor = AppColors.timerLast;
+          } else if (current <= 14) {
+            sliderColor = AppColors.timerMid;
+          } else {
+            sliderColor = AppColors.timerInitial;
+          }
+        });
+      },
+    );
+  }
 
   void pauseTimer() {
-    _player.pause();
+    timer?.cancel();
+
+    if (!mounted) return;
+
     setState(() {
       isPaused = true;
-      // resultTimer();
     });
-  }
 
+    // Do NOT call _player.pause() here.
+  }
   @override
   void dispose() {
-    _player.dispose();
+    _clipGeneration++;
+
     timer?.cancel();
-    dbSub.cancel(); // 🔥 stops Firebase stream
+
+    final subscription = dbSub;
+    dbSub = null;
+
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+
+    unawaited(_player.dispose());
+
     super.dispose();
   }
 
-  submitAnswer(String answerId, String answer) {
-    debugPrint("Selected answer $answer");
-    int clipTimer = currentClip.timerLength ?? 0;
-    var responseTime = clipTimer - current;
-    int clipScore = currentClipScore;
+  void submitAnswer({
+    required Option option,
+    required int optionNumber,
+  })
+  {
+    final clipAtAnswerTime = currentClip;
+    final clipId = clipAtAnswerTime.clipId;
 
-    var score = (1 - responseTime / clipTimer / 2) * clipScore;
+    if (clipId == null || performAnswer || showResult || showScore) {
+      return;
+    }
 
-    // currentClipScoreEarn = answer.contains("C") ? score.toInt() : 0;
-    answerPerform = answer.contains("C") ? "right" : "wrong";
-    context.read<EventBloc>().add(SubmitClipAnswerEvent(
+    final answerCode =
+        option.clipCorrectOption?.trim().toUpperCase() ?? "";
+
+    final isCorrect = answerCode == "C";
+
+    final clipTimer = clipAtAnswerTime.timerLength ?? 0;
+    final remainingSeconds = current.clamp(0, clipTimer.toDouble()).toInt();
+    final responseTime = (clipTimer - remainingSeconds).clamp(0, clipTimer);
+
+    final rawScore = clipTimer > 0
+        ? (1 - responseTime / clipTimer / 2) * currentClipScore
+        : 0.0;
+
+    final earnedScore = isCorrect ? rawScore.toInt() : 0;
+
+    setState(() {
+      selectedOption = optionNumber;
+      performAnswer = true;
+
+      // Keep answer state tied to this clip.
+      _answeredClipId = clipId;
+
+      // This is immediate UI state only.
+      answerPerform = isCorrect ? "right" : "wrong";
+    });
+
+    debugPrint(
+      "Submitting answer => "
+          "clipId=$clipId, "
+          "optionId=${option.id}, "
+          "answerCode=$answerCode, "
+          "isCorrect=$isCorrect, "
+          "responseTime=$responseTime, "
+          "score=$earnedScore",
+    );
+
+    context.read<EventBloc>().add(
+      SubmitClipAnswerEvent(
         host_id: widget.hostid,
         game_id: widget.gameid,
-        clip_id: currentClip.clipId.toString() ?? "",
-        is_demo_clip: currentClip.isDemoClip.toString() ?? "",
+        clip_id: clipId.toString(),
+        is_demo_clip: clipAtAnswerTime.isDemoClip?.toString() ?? "",
         response_time: responseTime.toString(),
-        user_id: userModel.user?.id.toString() ?? "",
-        answer_id: answerId,
-        score: answer.contains("C") ? score.toString() : "0"
-    ));
+        user_id: userModel.user?.id?.toString() ?? "",
+        answer_id: option.id?.toString() ?? "",
+        score: earnedScore.toString(),
+      ),
+    );
+
+    // Intentionally do not pause timer/audio here:
+    // requirement says song must continue after answer selection.
   }
 
-  void getOptionResultForGraph() {
-    if (fireData == null) return;
+  Future<void> _showResultForClip(int clipId) async {
 
-    final scoreData = fireData["currentClipScore"]?["data"];
-    if (scoreData is! Map) return;
-
-    final Map<String, dynamic> scoreMap =
-    Map<String, dynamic>.from(scoreData);
-
-    /// options list from your currentClip JSON
-    final List<Option> options = currentClip.options ?? [];
-
-    /// clear previous values
-    playerValues = [];
-
-    for (var option in options) {
-      final optionId = option.id.toString(); // 36165, 36161...
-
-      /// match firebase key with option.id
-      final value = scoreMap[optionId] ?? 0;
-
-      playerValues.add(value);
+    if (_activeClipId != clipId) {
+      debugPrint(
+        "Ignoring old result for clip=$clipId; active=$_activeClipId",
+      );
+      return;
     }
 
-    showResult = true;
-    showScore = false;
-    // answerPerform = "wrong";
-    _player.pause();
-
-    if (mounted) {
-      setState(() {});
+    /*
+   * Firebase onValue can fire repeatedly for same result.
+   */
+    if (_resultShownForClipId == clipId) {
+      debugPrint("Result already shown for clip=$clipId");
+      return;
     }
 
-    debugPrint("Ordered Player Values: $playerValues");
+    final currentClipScoreData = fireData["currentClipScore"];
+
+    if (currentClipScoreData is! Map) {
+      return;
+    }
+
+    final rawScoreData = currentClipScoreData["data"];
+
+    if (rawScoreData is! Map) {
+      return;
+    }
+
+    final scoreClipId = int.tryParse(
+      rawScoreData["clip_id"]?.toString() ?? "",
+    );
+
+    if (scoreClipId != clipId) {
+      debugPrint(
+        "Score is for clip=$scoreClipId, active result clip=$clipId",
+      );
+      return;
+    }
+
+    final options = currentClip.options ?? const <Option>[];
+    final values = <int>[];
+
+    for (final option in options) {
+      final optionId = option.id?.toString();
+      final rawValue = optionId == null ? 0 : rawScoreData[optionId];
+
+      final value = rawValue is int
+          ? rawValue
+          : int.tryParse(rawValue?.toString() ?? "0") ?? 0;
+
+      values.add(value);
+    }
+
+    if (!mounted || _activeClipId != clipId) {
+      return;
+    }
+
+    if (_player.playing) {
+      await _player.pause();
+
+      debugPrint(
+        "Paused audio because graph/result is visible for clip=$clipId",
+      );
+    }
+
+    setState(() {
+      playerValues = values;
+      showResult = true;
+      showScore = false;
+      _resultShownForClipId = clipId;
+    });
+
+
+    debugPrint(
+      "Showing option result for clip=$clipId => $values",
+    );
   }
-
+  // void getOptionResultForGraph() {
+  //   if (fireData == null) return;
+  //
+  //   final scoreData = fireData["currentClipScore"]?["data"];
+  //   if (scoreData is! Map) return;
+  //
+  //   final Map<String, dynamic> scoreMap =
+  //   Map<String, dynamic>.from(scoreData);
+  //
+  //   /// options list from your currentClip JSON
+  //   final List<Option> options = currentClip.options ?? [];
+  //
+  //   /// clear previous values
+  //   playerValues = [];
+  //
+  //   for (var option in options) {
+  //     final optionId = option.id.toString(); // 36165, 36161...
+  //
+  //     /// match firebase key with option.id
+  //     final value = scoreMap[optionId] ?? 0;
+  //
+  //     playerValues.add(value);
+  //   }
+  //
+  //   showResult = true;
+  //   showScore = false;
+  //   // answerPerform = "wrong";
+  //   _player.pause();
+  //
+  //   if (mounted) {
+  //     setState(() {});
+  //   }
+  //
+  //   debugPrint("Ordered Player Values: $playerValues");
+  // }
   @override
   Widget build(BuildContext context) {
+    if (_isInitializing) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
+    if (_initializationError != null) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                "Unable to load the game.",
+                style: TextStyle(fontSize: 18),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: _initializeGame,
+                child: const Text("Retry"),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return
       showScore
           ? showScoreScreen()
@@ -651,18 +1586,14 @@ class _GameScreenState extends State<GameScreen> {
                                   : 1.0,
                               child: InkWell(
                                 onTap: () {
-                                  if (showResult) return;
-                                  selectedOption = 1;
-                                  performAnswer = true;
+                                  final option = currentClip.options?[0];
+                                  if (option == null) return;
 
-                                  // pauseTimer();
                                   submitAnswer(
-                                      currentClip.options?[0].id.toString() ??
-                                          "",
-                                      currentClip.options?[0].clipCorrectOption
-                                          .toString() ?? "");
-                                },
-                                child: Stack(
+                                    option: option,
+                                    optionNumber: 1,
+                                  );
+                                },                                child: Stack(
                                   alignment: AlignmentDirectional.topEnd,
                                   children: [
                                     Padding(
@@ -728,16 +1659,20 @@ class _GameScreenState extends State<GameScreen> {
                                             const SizedBox(height: 15,),
                                             Expanded(
                                               child: Center(
-                                                child: Text(
-                                                  "${currentClip.options?[0]
-                                                      .clipOptionDesc
-                                                      .toString()}",
-                                                  style: TextStyle(
+                                                child: AutoSizeText(
+                                                  currentClip.options?[0].clipOptionDesc ?? '',
+                                                  textAlign: TextAlign.center,
+                                                  minFontSize: 10,
+                                                  maxFontSize: 18,
+                                                  maxLines: 5,
+                                                  overflow: TextOverflow.visible,
+                                                  wrapWords: true,
+                                                  style: const TextStyle(
                                                     color: Colors.white,
                                                     fontSize: 18,
+                                                    height: 1.15,
                                                   ),
-                                                  textAlign: TextAlign.center,
-                                                  softWrap: true,),
+                                                ),
                                               ),
                                             )
                                           ],
@@ -780,19 +1715,14 @@ class _GameScreenState extends State<GameScreen> {
                                   : 1.0,
                               child: InkWell(
                                 onTap: () {
-                                  if (showResult) return;
+                                  final option = currentClip.options?[1];
+                                  if (option == null) return;
 
-                                  selectedOption = 2;
-                                  performAnswer = true;
-
-                                  // pauseTimer();
                                   submitAnswer(
-                                      currentClip.options?[1].id.toString() ??
-                                          "",
-                                      currentClip.options?[1].clipCorrectOption
-                                          .toString() ?? "");
-                                },
-                                child: Stack(
+                                    option: option,
+                                    optionNumber: 2,
+                                  );
+                                },                                child: Stack(
                                   alignment: AlignmentDirectional.topEnd,
                                   children: [
                                     Padding(
@@ -860,16 +1790,20 @@ class _GameScreenState extends State<GameScreen> {
 
                                             Expanded(
                                               child: Center(
-                                                child: Text(
-                                                  "${currentClip.options?[1]
-                                                      .clipOptionDesc
-                                                      .toString()}",
-                                                  style: TextStyle(
+                                                child: AutoSizeText(
+                                                  currentClip.options?[1].clipOptionDesc ?? '',
+                                                  textAlign: TextAlign.center,
+                                                  minFontSize: 10,
+                                                  maxFontSize: 18,
+                                                  maxLines: 5,
+                                                  overflow: TextOverflow.visible,
+                                                  wrapWords: true,
+                                                  style: const TextStyle(
                                                     color: Colors.white,
                                                     fontSize: 18,
+                                                    height: 1.15,
                                                   ),
-                                                  textAlign: TextAlign.center,
-                                                  softWrap: true,),
+                                                ),
                                               ),
                                             )
                                           ],
@@ -918,20 +1852,17 @@ class _GameScreenState extends State<GameScreen> {
                                   : 1.0,
                               child: InkWell(
                                 onTap: () {
-                                  if (showResult) return;
+                                  final option = currentClip.options?[2];
+                                  if (option == null) return;
 
-                                  selectedOption = 3;
-                                  performAnswer = true;
-
-                                  // pauseTimer();
                                   submitAnswer(
-                                      currentClip.options?[2].id.toString() ??
-                                          "",
-                                      currentClip.options?[2].clipCorrectOption
-                                          .toString() ?? "");
+                                    option: option,
+                                    optionNumber: 3,
+                                  );
                                 },
                                 child: Stack(
-                                  alignment: AlignmentDirectional.topEnd,
+
+                                alignment: AlignmentDirectional.topEnd,
                                   children: [
                                     Padding(
                                       padding: const EdgeInsets.all(8.0),
@@ -997,19 +1928,22 @@ class _GameScreenState extends State<GameScreen> {
                                             const SizedBox(height: 15,),
                                             Expanded(
                                               child: Center(
-                                                child: Text(
-                                                  "${currentClip.options?[2]
-                                                      .clipOptionDesc
-                                                      .toString()}",
-                                                  style: TextStyle(
+                                                child: AutoSizeText(
+                                                  currentClip.options?[2].clipOptionDesc ?? '',
+                                                  textAlign: TextAlign.center,
+                                                  minFontSize: 10,
+                                                  maxFontSize: 18,
+                                                  maxLines: 5,
+                                                  overflow: TextOverflow.visible,
+                                                  wrapWords: true,
+                                                  style: const TextStyle(
                                                     color: Colors.white,
                                                     fontSize: 18,
+                                                    height: 1.15,
                                                   ),
-                                                  textAlign: TextAlign.center,
-                                                  softWrap: true,),
+                                                ),
                                               ),
-                                            )
-                                          ],
+                                            )                                          ],
                                         ),
                                       ),
                                     ),
@@ -1048,17 +1982,13 @@ class _GameScreenState extends State<GameScreen> {
                                   : 1.0,
                               child: InkWell(
                                 onTap: () {
-                                  if (showResult) return;
+                                  final option = currentClip.options?[3];
+                                  if (option == null) return;
 
-                                  selectedOption = 4;
-                                  performAnswer = true;
-
-                                  // pauseTimer();
                                   submitAnswer(
-                                      currentClip.options?[3].id.toString() ??
-                                          "",
-                                      currentClip.options?[3].clipCorrectOption
-                                          .toString() ?? "");
+                                    option: option,
+                                    optionNumber: 4,
+                                  );
                                 },
                                 child: Stack(
                                   alignment: AlignmentDirectional.topEnd,
@@ -1129,19 +2059,22 @@ class _GameScreenState extends State<GameScreen> {
 
                                             Expanded(
                                               child: Center(
-                                                child: Text(
-                                                  "${currentClip.options?[3]
-                                                      .clipOptionDesc
-                                                      .toString()}",
-                                                  style: TextStyle(
+                                                child: AutoSizeText(
+                                                  currentClip.options?[3].clipOptionDesc ?? '',
+                                                  textAlign: TextAlign.center,
+                                                  minFontSize: 10,
+                                                  maxFontSize: 18,
+                                                  maxLines: 5,
+                                                  overflow: TextOverflow.visible,
+                                                  wrapWords: true,
+                                                  style: const TextStyle(
                                                     color: Colors.white,
                                                     fontSize: 18,
+                                                    height: 1.15,
                                                   ),
-                                                  textAlign: TextAlign.center,
-                                                  softWrap: true,),
+                                                ),
                                               ),
-                                            )
-                                          ],
+                                            )                                          ],
                                         ),
                                       ),
                                     ),

@@ -16,23 +16,24 @@ void showToast(String msg) {
   );
 }
 
-Future<void> logout(BuildContext context) async {
-  final localStorage = LocalStorage();
-final sessionController = SessionController();
-  try {
-    await localStorage.deleteData('user');
-    await localStorage.deleteData('isLogin');
-    await localStorage.deleteData('get_game_data');
-    await sessionController.clearUser();
 
+Future<void> logout(BuildContext context) async {
+  final sessionController = SessionController();
+  final localStorage = LocalStorage();
+
+  try {
+    await sessionController.clearUser();
+    await localStorage.deleteData('get_game_data');
+    await localStorage.deleteData('game_status');
+  } catch (e, stackTrace) {
+    debugPrint('Logout error: $e');
+    debugPrintStack(stackTrace: stackTrace);
+  } finally {
     if (context.mounted) {
       Navigator.of(context).pushNamedAndRemoveUntil(
         RoutesName.splashScreen,
-            (route) => false, // remove all previous routes
+            (route) => false,
       );
     }
-  } catch (e) {
-    debugPrint('Logout error: $e');
-    // Optionally still navigate or show error
   }
 }
