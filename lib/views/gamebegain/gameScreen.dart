@@ -1633,7 +1633,8 @@ class _GameScreenState extends State<GameScreen> {
           listener: (context, state) {
 
           },
-          child: Container(
+          child: SafeArea(
+            child: Container(
             padding: EdgeInsets.symmetric(vertical: 15),
             child:
 
@@ -2455,7 +2456,9 @@ class _GameScreenState extends State<GameScreen> {
 
 
               ],
+
             ),
+          ),
           ),
         ),
       );
