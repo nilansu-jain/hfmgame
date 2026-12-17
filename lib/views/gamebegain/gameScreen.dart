@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:auto_size_text/auto_size_text.dart';
@@ -22,6 +23,7 @@ import 'package:gaanap_admin_new/views/gamebegain/widgets/graph.dart';
 import 'package:gaanap_admin_new/views/gamebegain/widgets/textthumbshape.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:translator/translator.dart';
 
 import '../../bloc/event/event_bloc.dart';
 import '../../config/app_url.dart';
@@ -97,6 +99,20 @@ class _GameScreenState extends State<GameScreen> {
 
   bool _isNavigatingToFinalScoreboard = false;
   int? _resultShownForClipId;
+
+  // 50:50 lifeline state (usable twice per game).
+  static const int _maxFiftyFiftyUses = 2;
+  int _fiftyFiftyUsesLeft = _maxFiftyFiftyUses;
+  bool _fiftyFiftyUsedForCurrentClip = false;
+  bool _fiftyFiftyAppliedForCurrentClip = false;
+  final Set<int> _eliminatedOptionNumbers = <int>{};
+
+  // Hindi/English toggle for the 4 answer options only (default: English).
+  bool _showHindi = false;
+  bool _isTranslatingOptions = false;
+  final GoogleTranslator _translator = GoogleTranslator();
+  final Map<String, String> _hindiOptionCache = <String, String>{};
+
   @override
   void initState() {
     super.initState();
@@ -563,9 +579,14 @@ class _GameScreenState extends State<GameScreen> {
       currentRanking = 0;
       totalPlayers = 0;
       _answeredClipId = null;
+      _resetFiftyFiftyForClip();
     });
 
     _isLoadingClip = false;
+
+    if (_showHindi) {
+      _translateCurrentOptions();
+    }
 
     _startTimerForClip(
       clipId: clipId,
@@ -874,9 +895,14 @@ class _GameScreenState extends State<GameScreen> {
       current = (clip.timerLength ?? 0).toDouble();
 
       sliderColor = AppColors.timerInitial;
+      _resetFiftyFiftyForClip();
     });
 
     _isLoadingClip = false;
+
+    if (_showHindi) {
+      _translateCurrentOptions();
+    }
 
     _startTimer(
       clipId: clipId,
@@ -1193,6 +1219,161 @@ class _GameScreenState extends State<GameScreen> {
     super.dispose();
   }
 
+  /// The user may (re)select an answer only while the clip timer is still
+  /// running and neither the result nor the score screen is shown yet.
+  bool get _canChangeAnswer =>
+      currentClip.clipId != null && !showResult && !showScore && current > 0;
+
+  /// The 50:50 lifeline can be used before answering, while the timer is
+  /// running, as long as a use is still left and it hasn't been used for
+  /// the current clip yet.
+  bool get _canUseFiftyFifty =>
+      _fiftyFiftyUsesLeft > 0 &&
+      !_fiftyFiftyUsedForCurrentClip &&
+      !performAnswer &&
+      _canChangeAnswer;
+
+  /// Resets the per-clip 50:50 state. Game-level uses are intentionally kept.
+  void _resetFiftyFiftyForClip() {
+    _fiftyFiftyUsedForCurrentClip = false;
+    _fiftyFiftyAppliedForCurrentClip = false;
+    _eliminatedOptionNumbers.clear();
+  }
+
+  /// Removes two wrong answers, keeping the correct answer and one random
+  /// wrong answer. Halves the score earned for this clip.
+  void _useFiftyFifty() {
+    if (!_canUseFiftyFifty) return;
+
+    final options = currentClip.options;
+    if (options == null || options.length < 4) return;
+
+    // Correct option matches the game's answer data (ClipCorrectOption "C").
+    final correctIndex = options.indexWhere(
+      (option) => (option.clipCorrectOption?.trim().toUpperCase() ?? "") == "C",
+    );
+    if (correctIndex == -1) return;
+
+    final wrongIndices = <int>[
+      for (int i = 0; i < options.length; i++)
+        if (i != correctIndex) i,
+    ];
+    if (wrongIndices.length < 2) return;
+
+    // Keep one random wrong answer; eliminate the remaining two.
+    wrongIndices.shuffle(Random());
+    final keptWrongIndex = wrongIndices.first;
+
+    final eliminated = <int>{
+      for (final index in wrongIndices)
+        if (index != keptWrongIndex) index + 1,
+    };
+
+    setState(() {
+      _eliminatedOptionNumbers
+        ..clear()
+        ..addAll(eliminated);
+      _fiftyFiftyUsedForCurrentClip = true;
+      _fiftyFiftyAppliedForCurrentClip = true;
+      _fiftyFiftyUsesLeft--;
+    });
+
+    debugPrint(
+      "50:50 used => eliminated=$eliminated, usesLeft=$_fiftyFiftyUsesLeft",
+    );
+  }
+
+  /// Returns the text to display for the option at [index]: the Hindi
+  /// (Devanagari) translation when Hindi is selected and available, otherwise
+  /// the original English text.
+  String _optionDisplayText(int index) {
+    final english = currentClip.options?[index].clipOptionDesc ?? '';
+    if (!_showHindi || english.trim().isEmpty) return english;
+    return _hindiOptionCache[english.trim()] ?? english;
+  }
+
+  /// Toggles between English and Hindi for the 4 answer options only.
+  void _onLanguageToggle(bool hindi) {
+    if (_showHindi == hindi) return;
+    setState(() {
+      _showHindi = hindi;
+    });
+    if (hindi) {
+      _translateCurrentOptions();
+    }
+  }
+
+  /// Translates the current clip's option texts to Hindi (Devanagari script),
+  /// caching results so repeated options are not translated twice.
+  Future<void> _translateCurrentOptions() async {
+    final options = currentClip.options;
+    if (options == null || options.isEmpty) return;
+
+    final pending = <String>[];
+    for (final option in options) {
+      final english = option.clipOptionDesc?.trim() ?? '';
+      if (english.isEmpty) continue;
+      if (!_hindiOptionCache.containsKey(english) && !pending.contains(english)) {
+        pending.add(english);
+      }
+    }
+
+    if (pending.isEmpty) return;
+
+    if (mounted) {
+      setState(() {
+        _isTranslatingOptions = true;
+      });
+    }
+
+    final translations = <String, String>{};
+    for (final english in pending) {
+      try {
+        final result = await _translator.translate(english, from: 'en', to: 'hi');
+        final translated = result.text.trim();
+        if (translated.isNotEmpty) {
+          translations[english] = translated;
+        }
+      } catch (e) {
+        debugPrint('Hindi translation failed for "$english": $e');
+      }
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      _hindiOptionCache.addAll(translations);
+      _isTranslatingOptions = false;
+    });
+  }
+
+  /// Builds a single segment of the English/Hindi toggle.
+  Widget _languageChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.op1Color : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : AppColors.op1Color,
+            fontWeight: FontWeight.bold,
+            fontSize: 14,
+          ),
+        ),
+      ),
+    );
+  }
+
   void submitAnswer({
     required Option option,
     required int optionNumber,
@@ -1201,7 +1382,17 @@ class _GameScreenState extends State<GameScreen> {
     final clipAtAnswerTime = currentClip;
     final clipId = clipAtAnswerTime.clipId;
 
-    if (clipId == null || performAnswer || showResult || showScore) {
+    if (clipId == null || showResult || showScore) {
+      return;
+    }
+
+    // Answers can only be changed/selected until the 20s timer runs out.
+    if (current <= 0) {
+      return;
+    }
+
+    // Ignore re-taps on the option that is already selected.
+    if (performAnswer && selectedOption == optionNumber) {
       return;
     }
 
@@ -1218,7 +1409,11 @@ class _GameScreenState extends State<GameScreen> {
         ? (1 - responseTime / clipTimer / 2) * currentClipScore
         : 0.0;
 
-    final earnedScore = isCorrect ? rawScore.toInt() : 0;
+    final baseScore = isCorrect ? rawScore.toInt() : 0;
+
+    // Using the 50:50 lifeline for this clip halves the score earned.
+    final earnedScore =
+        _fiftyFiftyAppliedForCurrentClip ? (baseScore ~/ 2) : baseScore;
 
     setState(() {
       selectedOption = optionNumber;
@@ -1567,6 +1762,44 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                   textAlign: TextAlign.center,),
                 const SizedBox(height: 10,),
+                if (!showResult)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: AppColors.op1Color, width: 1.5),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _languageChip(
+                              label: "English",
+                              selected: !_showHindi,
+                              onTap: () => _onLanguageToggle(false),
+                            ),
+                            _languageChip(
+                              label: "हिंदी",
+                              selected: _showHindi,
+                              onTap: () => _onLanguageToggle(true),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isTranslatingOptions) ...[
+                        const SizedBox(width: 10),
+                        const SizedBox(
+                          height: 16,
+                          width: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ],
+                    ],
+                  ),
+                const SizedBox(height: 10,),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: Column(
@@ -1575,10 +1808,13 @@ class _GameScreenState extends State<GameScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           IgnorePointer(
-                            ignoring: performAnswer,
+                            ignoring: !_canChangeAnswer ||
+                                _eliminatedOptionNumbers.contains(1),
                             child: AnimatedOpacity(
                               duration: Duration(milliseconds: 300),
-                              opacity: performAnswer
+                              opacity: _eliminatedOptionNumbers.contains(1)
+                                  ? 0.15
+                                  : performAnswer
                                   ? (selectedOption == 1 || (showResult &&
                                   (currentClip.options?[0].clipCorrectOption
                                       .toString().contains("C") ?? false))
@@ -1660,7 +1896,7 @@ class _GameScreenState extends State<GameScreen> {
                                             Expanded(
                                               child: Center(
                                                 child: AutoSizeText(
-                                                  currentClip.options?[0].clipOptionDesc ?? '',
+                                                  _optionDisplayText(0),
                                                   textAlign: TextAlign.center,
                                                   minFontSize: 10,
                                                   maxFontSize: 18,
@@ -1704,10 +1940,13 @@ class _GameScreenState extends State<GameScreen> {
                           ),
                           const SizedBox(width: 10,),
                           IgnorePointer(
-                            ignoring: performAnswer,
+                            ignoring: !_canChangeAnswer ||
+                                _eliminatedOptionNumbers.contains(2),
                             child: AnimatedOpacity(
                               duration: Duration(milliseconds: 300),
-                              opacity: performAnswer
+                              opacity: _eliminatedOptionNumbers.contains(2)
+                                  ? 0.15
+                                  : performAnswer
                                   ? (selectedOption == 2 || (showResult &&
                                   (currentClip.options?[1].clipCorrectOption
                                       .toString().contains("C") ?? false))
@@ -1791,7 +2030,7 @@ class _GameScreenState extends State<GameScreen> {
                                             Expanded(
                                               child: Center(
                                                 child: AutoSizeText(
-                                                  currentClip.options?[1].clipOptionDesc ?? '',
+                                                  _optionDisplayText(1),
                                                   textAlign: TextAlign.center,
                                                   minFontSize: 10,
                                                   maxFontSize: 18,
@@ -1841,10 +2080,13 @@ class _GameScreenState extends State<GameScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           IgnorePointer(
-                            ignoring: performAnswer,
+                            ignoring: !_canChangeAnswer ||
+                                _eliminatedOptionNumbers.contains(3),
                             child: AnimatedOpacity(
                               duration: Duration(milliseconds: 300),
-                              opacity: performAnswer
+                              opacity: _eliminatedOptionNumbers.contains(3)
+                                  ? 0.15
+                                  : performAnswer
                                   ? (selectedOption == 3 || (showResult &&
                                   (currentClip.options?[2].clipCorrectOption
                                       .toString().contains("C") ?? false))
@@ -1929,7 +2171,7 @@ class _GameScreenState extends State<GameScreen> {
                                             Expanded(
                                               child: Center(
                                                 child: AutoSizeText(
-                                                  currentClip.options?[2].clipOptionDesc ?? '',
+                                                  _optionDisplayText(2),
                                                   textAlign: TextAlign.center,
                                                   minFontSize: 10,
                                                   maxFontSize: 18,
@@ -1971,10 +2213,13 @@ class _GameScreenState extends State<GameScreen> {
                           ),
                           const SizedBox(width: 10,),
                           IgnorePointer(
-                            ignoring: performAnswer,
+                            ignoring: !_canChangeAnswer ||
+                                _eliminatedOptionNumbers.contains(4),
                             child: AnimatedOpacity(
                               duration: Duration(milliseconds: 300),
-                              opacity: performAnswer
+                              opacity: _eliminatedOptionNumbers.contains(4)
+                                  ? 0.15
+                                  : performAnswer
                                   ? (selectedOption == 4 || (showResult &&
                                   (currentClip.options?[3].clipCorrectOption
                                       .toString().contains("C") ?? false))
@@ -2060,7 +2305,7 @@ class _GameScreenState extends State<GameScreen> {
                                             Expanded(
                                               child: Center(
                                                 child: AutoSizeText(
-                                                  currentClip.options?[3].clipOptionDesc ?? '',
+                                                  _optionDisplayText(3),
                                                   textAlign: TextAlign.center,
                                                   minFontSize: 10,
                                                   maxFontSize: 18,
@@ -2108,6 +2353,66 @@ class _GameScreenState extends State<GameScreen> {
                     ],
                   ),
                 ),
+
+                if (!showResult) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(25),
+                          onTap: _canUseFiftyFifty ? _useFiftyFifty : null,
+                          child: Opacity(
+                            opacity: _canUseFiftyFifty ? 1.0 : 0.5,
+                            child: Container(
+                              height: 46,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 18),
+                              decoration: BoxDecoration(
+                                color: AppColors.op1Color,
+                                borderRadius: BorderRadius.circular(25),
+                                border: Border.all(
+                                  color: AppColors.darkPrimaryColor,
+                                  width: 2,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.filter_2,
+                                    color: AppColors.darkPrimaryColor,
+                                    size: 22,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    "50:50",
+                                    style: GoogleFonts.roboto(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 18,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    "x$_fiftyFiftyUsesLeft",
+                                    style: GoogleFonts.roboto(
+                                      color: AppColors.darkPrimaryColor,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 18,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
 
                 Expanded(
                   child: Center(
